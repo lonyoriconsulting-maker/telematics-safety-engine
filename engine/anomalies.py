@@ -24,7 +24,7 @@ def check_speed_violation(reading: TelemetryReading) -> Violation | None:
         return Violation(
             trip=reading.trip,
             reading=reading,
-            violation_type="SPEEDING",
+            violation_type=Violation.ViolationType.SPEEDING,
             detail=(
                 f"Speed {reading.speed_kmh} km/h exceeds "
                 f"{SPEED_LIMIT_KMH} km/h limit."
@@ -65,7 +65,7 @@ def check_fuel_siphoning(reading: TelemetryReading) -> Violation | None:
         return Violation(
             trip=reading.trip,
             reading=reading,
-            violation_type="FUEL_SIPHONING",
+            violation_type=Violation.ViolationType.FUEL_ANOMALY,
             detail=(
                 f"Fuel dropped {fuel_drop}L in {time_gap_minutes:.1f} min "
                 f"while stationary (speed {reading.speed_kmh} km/h)."

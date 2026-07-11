@@ -1,9 +1,12 @@
 from rest_framework import generics
-from .models import TelemetryReading
-from .serializers import TelemetryReadingSerializer
+from rest_framework.views import APIView
+from rest_framework.response import Response
+from django.shortcuts import get_object_or_404
 
-
+from .models import TelemetryReading, Violation, Driver, Vehicle
+from .serializers import TelemetryReadingSerializer, ViolationSerializer
 from .anomalies import run_all_checks
+from .scoring import calculate_risk_score
 
 
 class TelemetryIngestView(generics.ListCreateAPIView):
@@ -14,8 +17,6 @@ class TelemetryIngestView(generics.ListCreateAPIView):
         reading = serializer.save()
         run_all_checks(reading)
 
-from .models import Violation
-from .serializers import ViolationSerializer
 
 class ViolationListView(generics.ListAPIView):
     serializer_class = ViolationSerializer
@@ -34,3 +35,23 @@ class ViolationListView(generics.ListAPIView):
         if v_type:
             qs = qs.filter(violation_type__iexact=v_type)
         return qs
+
+
+class DriverRiskScoreView(APIView):
+    def get(self, request, driver_id):
+        driver = get_object_or_404(Driver, id=driver_id)
+        violations = Violation.objects.filter(trip__driver=driver)
+        result = calculate_risk_score(violations)
+        result['driver_id'] = driver.id
+        result['driver_name'] = driver.full_name
+        return Response(result)
+
+
+class VehicleRiskScoreView(APIView):
+    def get(self, request, vehicle_id):
+        vehicle = get_object_or_404(Vehicle, id=vehicle_id)
+        violations = Violation.objects.filter(trip__vehicle=vehicle)
+        result = calculate_risk_score(violations)
+        result['vehicle_id'] = vehicle.id
+        result['plate_number'] = vehicle.plate_number
+        return Response(result)
