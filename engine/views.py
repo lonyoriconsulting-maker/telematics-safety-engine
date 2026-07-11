@@ -1,3 +1,8 @@
-from django.shortcuts import render
+from rest_framework import generics
+from .models import TelemetryReading
+from .serializers import TelemetryReadingSerializer
 
-# Create your views here.
+
+class TelemetryIngestView(generics.ListCreateAPIView):
+    queryset = TelemetryReading.objects.all()
+    serializer_class = TelemetryReadingSerializer
