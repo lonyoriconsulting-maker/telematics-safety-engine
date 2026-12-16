@@ -1,3 +1,4 @@
+from pathlib import Path
 from rest_framework import generics
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -55,3 +56,107 @@ class VehicleRiskScoreView(APIView):
         result['vehicle_id'] = vehicle.id
         result['plate_number'] = vehicle.plate_number
         return Response(result)
+
+import csv
+import io
+from decimal import Decimal
+from django.utils.dateparse import parse_datetime
+from django.utils import timezone
+from django.http import HttpResponse
+from rest_framework import status
+from .models import TripLog
+from .anomalies import check_trip_fuel_efficiency
+from .brief import build_whatsapp_brief
+
+class BulkCSVUploadView(APIView):
+    def post(self, request):
+        raw_csv = ""
+        if "file" in request.FILES:
+            raw_csv = request.FILES["file"].read().decode("utf-8-sig")
+        elif isinstance(request.data, dict) and request.data.get("csv_text"):
+            raw_csv = str(request.data["csv_text"])
+        else:
+            return Response({"error": "Provide a CSV 'file' upload or 'csv_text' field."}, status=status.HTTP_400_BAD_REQUEST)
+
+        rows = list(csv.DictReader(io.StringIO(raw_csv.strip())))
+        if not rows:
+            return Response({"error": "CSV contains no data rows."}, status=status.HTTP_400_BAD_REQUEST)
+
+        trips_touched = {}
+        readings_created = 0
+        violations_created = 0
+
+        for idx, row in enumerate(rows, start=2):
+            plate = (row.get("plate_number") or "").strip().upper()
+            driver_name = (row.get("driver_name") or "Assigned Driver").strip()
+            license_no = (row.get("license_number") or f"TZ-LIC-{plate}").strip()
+            ts = parse_datetime((row.get("timestamp") or "").strip())
+            if not plate or ts is None:
+                return Response({"error": f"Row {idx}: valid plate_number and ISO timestamp required."}, status=status.HTTP_400_BAD_REQUEST)
+            if timezone.is_naive(ts):
+                ts = timezone.make_aware(ts, timezone.get_current_timezone())
+
+            speed = Decimal(str(row.get("speed_kmh") or "0").strip())
+            fuel = Decimal(str(row.get("fuel_level_liters") or "0").strip())
+            odo_raw = (row.get("odometer_km") or "").strip()
+            odo = Decimal(odo_raw) if odo_raw else None
+
+            vehicle, _ = Vehicle.objects.get_or_create(
+                plate_number=plate,
+                defaults={"make_model": "Toyota Land Cruiser 70-Series", "fuel_tank_capacity_liters": Decimal("180.00")},
+            )
+            driver, _ = Driver.objects.get_or_create(
+                license_number=license_no,
+                defaults={"full_name": driver_name},
+            )
+
+            trip_key = (vehicle.id, ts.date().isoformat())
+            if trip_key not in trips_touched:
+                trip, _ = TripLog.objects.get_or_create(
+                    vehicle=vehicle,
+                    driver=driver,
+                    start_time__date=ts.date(),
+                    defaults={
+                        "start_time": ts,
+                        "start_odometer_km": odo if odo is not None else Decimal("0.00"),
+                        "end_odometer_km": odo,
+                        "end_time": ts,
+                    },
+                )
+                trips_touched[trip_key] = trip
+            else:
+                trip = trips_touched[trip_key]
+
+            if odo is not None:
+                if trip.start_odometer_km == Decimal("0.00") or odo < trip.start_odometer_km:
+                    trip.start_odometer_km = odo
+                if trip.end_odometer_km is None or odo > trip.end_odometer_km:
+                    trip.end_odometer_km = odo
+            if trip.end_time is None or ts > trip.end_time:
+                trip.end_time = ts
+            trip.save()
+
+            reading = TelemetryReading.objects.create(
+                trip=trip, timestamp=ts, speed_kmh=speed, fuel_level_liters=fuel
+            )
+            readings_created += 1
+            violations_created += len(run_all_checks(reading))
+
+        for trip in trips_touched.values():
+            if check_trip_fuel_efficiency(trip) is not None:
+                violations_created += 1
+
+        return Response({
+            "readings_ingested": readings_created,
+            "trips_processed": len(trips_touched),
+            "violations_detected": violations_created,
+            "brief": build_whatsapp_brief(),
+        }, status=status.HTTP_201_CREATED)
+
+class FleetWhatsAppBriefView(APIView):
+    def get(self, request):
+        return Response(build_whatsapp_brief())
+
+def operator_dashboard(request):
+    html = Path(__file__).with_name("dashboard.html").read_text(encoding="utf-8")
+    return HttpResponse(html)

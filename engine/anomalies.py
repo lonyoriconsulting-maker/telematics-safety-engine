@@ -83,3 +83,39 @@ def run_all_checks(reading: TelemetryReading) -> list[Violation]:
             v.save()
             violations.append(v)
     return violations
+
+MIN_BUSH_EFFICIENCY_KML = Decimal("4.2")
+DIESEL_PRICE_TZS_PER_LITER = 3100
+
+
+def check_trip_fuel_efficiency(trip) -> Violation | None:
+    if trip.end_odometer_km is None or trip.start_odometer_km is None:
+        return None
+    distance_km = trip.end_odometer_km - trip.start_odometer_km
+    if distance_km <= Decimal("10"):
+        return None
+    readings = list(trip.readings.order_by("timestamp"))
+    if len(readings) < 2:
+        return None
+    fuel_used = Decimal("0")
+    for prev, curr in zip(readings, readings[1:]):
+        delta = prev.fuel_level_liters - curr.fuel_level_liters
+        if delta > 0:
+            fuel_used += delta
+    if fuel_used <= Decimal("1"):
+        return None
+    kml = distance_km / fuel_used
+    if kml < MIN_BUSH_EFFICIENCY_KML:
+        expected_liters = distance_km / Decimal("5.8")
+        excess_liters = max(Decimal("0"), fuel_used - expected_liters)
+        est_loss_tzs = int(round(float(excess_liters) * DIESEL_PRICE_TZS_PER_LITER))
+        return Violation.objects.create(
+            trip=trip,
+            reading=readings[-1],
+            violation_type=Violation.ViolationType.FUEL_ANOMALY,
+            detail=(
+                f"Low trip fuel efficiency {kml:.2f} km/L over {distance_km:.1f} km "
+                f"({fuel_used:.1f}L burned; est. {excess_liters:.1f}L / TZS {est_loss_tzs:,} excess loss)."
+            ),
+        )
+    return None
