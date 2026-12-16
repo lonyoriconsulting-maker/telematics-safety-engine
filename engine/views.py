@@ -136,11 +136,13 @@ class BulkCSVUploadView(APIView):
                 trip.end_time = ts
             trip.save()
 
-            reading = TelemetryReading.objects.create(
-                trip=trip, timestamp=ts, speed_kmh=speed, fuel_level_liters=fuel
+            reading, created = TelemetryReading.objects.get_or_create(
+                trip=trip, timestamp=ts,
+                defaults={"speed_kmh": speed, "fuel_level_liters": fuel},
             )
-            readings_created += 1
-            violations_created += len(run_all_checks(reading))
+            if created:
+                readings_created += 1
+                violations_created += len(run_all_checks(reading))
 
         for trip in trips_touched.values():
             if check_trip_fuel_efficiency(trip) is not None:
@@ -160,3 +162,60 @@ class FleetWhatsAppBriefView(APIView):
 def operator_dashboard(request):
     html = Path(__file__).with_name("dashboard.html").read_text(encoding="utf-8")
     return HttpResponse(html)
+
+
+import os
+import hmac
+
+class GpsTrackerWebhookView(APIView):
+    def post(self, request):
+        expected_token = os.getenv("TELEMATICS_WEBHOOK_TOKEN", "")
+        if expected_token:
+            provided = request.headers.get("X-Webhook-Token", "")
+            if not hmac.compare_digest(provided, expected_token):
+                return Response({"error": "Invalid webhook token"}, status=status.HTTP_403_FORBIDDEN)
+
+        data = request.data if isinstance(request.data, dict) else {}
+        plate = str(data.get("plate_number") or "").strip().upper()
+        ts = parse_datetime(str(data.get("timestamp") or "").strip())
+        if not plate or ts is None:
+            return Response({"error": "plate_number and ISO timestamp required"}, status=status.HTTP_400_BAD_REQUEST)
+        if timezone.is_naive(ts):
+            ts = timezone.make_aware(ts, timezone.get_current_timezone())
+
+        driver_name = str(data.get("driver_name") or "Assigned Driver").strip()
+        license_no = str(data.get("license_number") or f"TZ-LIC-{plate}").strip()
+        speed = Decimal(str(data.get("speed_kmh") or "0"))
+        fuel = Decimal(str(data.get("fuel_level_liters") or "0"))
+        lat = Decimal(str(data["latitude"])) if data.get("latitude") is not None else None
+        lon = Decimal(str(data["longitude"])) if data.get("longitude") is not None else None
+
+        vehicle, _ = Vehicle.objects.get_or_create(
+            plate_number=plate,
+            defaults={"make_model": "Toyota Land Cruiser 70-Series", "fuel_tank_capacity_liters": Decimal("180.00")},
+        )
+        driver, _ = Driver.objects.get_or_create(
+            license_number=license_no,
+            defaults={"full_name": driver_name},
+        )
+        trip, _ = TripLog.objects.get_or_create(
+            vehicle=vehicle,
+            driver=driver,
+            start_time__date=ts.date(),
+            defaults={"start_time": ts, "start_odometer_km": Decimal("0.00")},
+        )
+
+        reading, created = TelemetryReading.objects.get_or_create(
+            trip=trip,
+            timestamp=ts,
+            defaults={"speed_kmh": speed, "fuel_level_liters": fuel, "latitude": lat, "longitude": lon},
+        )
+        if not created:
+            return Response({"status": "duplicate_ignored", "reading_id": reading.id}, status=status.HTTP_200_OK)
+
+        violations = run_all_checks(reading)
+        return Response({
+            "status": "ingested",
+            "reading_id": reading.id,
+            "violations_triggered": len(violations),
+        }, status=status.HTTP_201_CREATED)

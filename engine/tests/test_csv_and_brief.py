@@ -54,3 +54,25 @@ def test_bulk_csv_upload_and_whatsapp_brief(api_client):
 def test_operator_dashboard_renders(client):
     resp = client.get("/")
     assert resp.status_code == 200
+
+
+@pytest.mark.django_db
+def test_gps_webhook_idempotency_and_token(api_client, monkeypatch):
+    monkeypatch.setenv("TELEMATICS_WEBHOOK_TOKEN", "lero-secret-2026")
+    payload = {
+        "plate_number": "TZ 999 ZZZ",
+        "driver_name": "Hassan J",
+        "timestamp": "2026-12-16T09:00:00Z",
+        "speed_kmh": "95.0",
+        "fuel_level_liters": "140.0",
+    }
+    bad = api_client.post("/api/telemetry/webhook/", payload, format="json", HTTP_X_WEBHOOK_TOKEN="wrong")
+    assert bad.status_code == 403
+
+    r1 = api_client.post("/api/telemetry/webhook/", payload, format="json", HTTP_X_WEBHOOK_TOKEN="lero-secret-2026")
+    assert r1.status_code == 201
+    assert r1.data["violations_triggered"] == 1
+
+    r2 = api_client.post("/api/telemetry/webhook/", payload, format="json", HTTP_X_WEBHOOK_TOKEN="lero-secret-2026")
+    assert r2.status_code == 200
+    assert r2.data["status"] == "duplicate_ignored"

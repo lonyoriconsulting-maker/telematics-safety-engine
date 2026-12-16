@@ -43,6 +43,9 @@ class TelemetryReading(models.Model):
 
     class Meta:
         ordering = ['timestamp']
+        constraints = [
+            models.UniqueConstraint(fields=['trip', 'timestamp'], name='uniq_trip_timestamp')
+        ]
 
     def __str__(self):
         return f"{self.trip.vehicle} @ {self.timestamp:%H:%M:%S}"

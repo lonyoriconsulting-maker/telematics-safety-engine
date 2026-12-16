@@ -6,6 +6,7 @@ from .views import (
     VehicleRiskScoreView,
     BulkCSVUploadView,
     FleetWhatsAppBriefView,
+    GpsTrackerWebhookView,
 )
 
 urlpatterns = [
@@ -15,4 +16,5 @@ urlpatterns = [
     path('vehicles/<int:vehicle_id>/risk-score/', VehicleRiskScoreView.as_view(), name='vehicle-risk-score'),
     path('telemetry/bulk-csv/', BulkCSVUploadView.as_view(), name='telemetry-bulk-csv'),
     path('fleet/whatsapp-brief/', FleetWhatsAppBriefView.as_view(), name='fleet-whatsapp-brief'),
+    path('telemetry/webhook/', GpsTrackerWebhookView.as_view(), name='telemetry-webhook'),
 ]

@@ -57,10 +57,23 @@ def check_fuel_siphoning(reading: TelemetryReading) -> Violation | None:
 
     is_stationary = reading.speed_kmh <= STATIONARY_SPEED_THRESHOLD_KMH
 
+    next_reading = (
+        TelemetryReading.objects
+        .filter(trip=reading.trip, timestamp__gt=reading.timestamp)
+        .order_by("timestamp")
+        .first()
+    )
+    slosh_confirmed = (
+        fuel_drop >= Decimal("20")
+        or next_reading is None
+        or (previous.fuel_level_liters - next_reading.fuel_level_liters) >= FUEL_DROP_THRESHOLD_LITERS
+    )
+
     if (
         fuel_drop >= FUEL_DROP_THRESHOLD_LITERS
         and time_gap_minutes <= FUEL_DROP_WINDOW_MINUTES
         and is_stationary
+        and slosh_confirmed
     ):
         return Violation(
             trip=reading.trip,
